@@ -1,0 +1,148 @@
+diff --git a/src/airconv/dxbc_converter.cpp b/src/airconv/dxbc_converter.cpp
+index db4ebbb..2864167 100644
+--- a/src/airconv/dxbc_converter.cpp
++++ b/src/airconv/dxbc_converter.cpp
+@@ -205,6 +205,21 @@ void setup_binding_table(
+         },
+         false
+       };
++      /* madeira-bcd (texture ranges): element k's loads, for Converter::LoadTexture */
++      if (srv.elem_count > 1) {
++        texture_range_elems elems;
++        elems.lower_bound = srv.range.lower_bound;
++        elems.count = srv.elem_count;
++        for (uint32_t k = 0; k < srv.elem_count; k++) {
++          elems.resource_id.push_back([=, index = srv.arg_index + 2 * k](pvalue) {
++            return get_item_in_argbuf_binding_table(binding_table_index, index);
++          });
++          elems.metadata.push_back([=, index = srv.arg_index + 2 * k + 1](pvalue) {
++            return get_item_in_argbuf_binding_table(binding_table_index, index);
++          });
++        }
++        resource_map.srv_range_elems[range_id] = std::move(elems);
++      }
+     } else {
+       resource_map.srv_buf_range_map[range_id] = {
+         srv.strucure_stride,
+@@ -1177,6 +1192,27 @@ static int parse_shader(
+     srv.arg_metadata_index = binding_table.DefineInteger64(
+       "meta_t" + std::to_string(range_id), attr_index + 1
+     );
++    /* madeira-bcd (texture ranges): an SM 5.1 range of textures gets one (texture, metadata)
++     * slot pair per element, laid out right after element 0's pair, so element k sits at
++     * arg_index + 2k. The shader picks the element from the operand's register index
++     * (Converter::LoadTexture). Buffers and unbounded or very large ranges keep one pair. */
++    srv.elem_count = 1;
++    if (srv.resource_type != ResourceType::NonApplicable &&
++        srv.range.size > 1 && srv.range.size <= 64) {
++      auto access_k = srv.sampled ? MemoryAccess::sample : MemoryAccess::read;
++      auto kind_k = to_air_resource_type(srv.resource_type, srv.compared);
++      auto scaler_k = to_air_scaler_type(srv.scaler_type);
++      for (uint32_t k = 1; k < srv.range.size; k++) {
++        uint32_t id_k = 4096 + range_id * 128 + 2 * k;
++        binding_table.DefineTexture(
++          "t" + std::to_string(range_id) + "_e" + std::to_string(k), kind_k, access_k, scaler_k, id_k
++        );
++        binding_table.DefineInteger64(
++          "meta_t" + std::to_string(range_id) + "_e" + std::to_string(k), id_k + 1
++        );
++      }
++      srv.elem_count = srv.range.size;
++    }
+     MTL_SM50_SHADER_ARGUMENT_FLAG flags = (MTL_SM50_SHADER_ARGUMENT_FLAG)0;
+     if (srv.resource_type == ResourceType::NonApplicable) {
+       flags |= MTL_SM50_SHADER_ARGUMENT_ELEMENT_WIDTH |
+diff --git a/src/airconv/dxbc_converter.hpp b/src/airconv/dxbc_converter.hpp
+index 6f9476c..77110eb 100644
+--- a/src/airconv/dxbc_converter.hpp
++++ b/src/airconv/dxbc_converter.hpp
+@@ -39,6 +39,10 @@ struct ShaderResourceViewInfo {
+   uint32_t strucure_stride = 0;
+   uint32_t arg_index;
+   uint32_t arg_metadata_index;
++  /* madeira-bcd (texture ranges): number of table slot pairs (texture, metadata) this
++   * SRV owns. 1 for a singleton; for an SM 5.1 range of N textures (N <= 64) the slots of
++   * element k are arg_index + 2k and arg_index + 2k + 1. */
++  uint32_t elem_count = 1;
+ };
+ struct UnorderedAccessViewInfo {
+   ResourceRange range;
+@@ -157,6 +161,14 @@ struct buffer_descriptor {
+   bool global_coherent;
+ };
+ 
++/* madeira-bcd (texture ranges): the per-element table loads of an SRV range */
++struct texture_range_elems {
++  uint32_t lower_bound;
++  uint32_t count;
++  std::vector<IndexedIRValue> resource_id;
++  std::vector<IndexedIRValue> metadata;
++};
++
+ struct interpolant_descriptor {
+   IndexedIRValue interpolant;
+   bool perspective;
+@@ -168,6 +180,7 @@ struct io_binding_map {
+   std::unordered_map<uint32_t, IndexedIRValue> cb_range_map{};
+   std::unordered_map<uint32_t, sampler_descriptor> sampler_range_map{};
+   std::unordered_map<uint32_t, texture_descriptor> srv_range_map{};
++  std::unordered_map<uint32_t, texture_range_elems> srv_range_elems{};
+   std::unordered_map<uint32_t, buffer_descriptor> srv_buf_range_map{};
+   std::unordered_map<uint32_t, texture_descriptor> uav_range_map{};
+   std::unordered_map<uint32_t, buffer_descriptor> uav_buf_range_map{};
+diff --git a/src/airconv/nt/dxbc_converter_base.cpp b/src/airconv/nt/dxbc_converter_base.cpp
+index 1b18ea8..3e2d21e 100644
+--- a/src/airconv/nt/dxbc_converter_base.cpp
++++ b/src/airconv/nt/dxbc_converter_base.cpp
+@@ -413,6 +413,42 @@ Converter::LoadTexture(const SrcOperandResource &SrcOp) {
+   auto md = md_fn(nullptr).build(ctx);
+   if (md.takeError())
+     return {};
++  llvm::Value *HandleV = res_handle.get();
++  llvm::Value *MdV = md.get();
++
++  /* madeira-bcd (texture ranges): an SM 5.1 range of textures -- pick the element the
++   * operand names. The register index is absolute in SM 5.1; a value below the range's
++   * lower bound is taken as already relative. A constant index loads that element's slots
++   * directly; a dynamic one loads every element and selects (ranges are at most 64). */
++  auto elems_it = ctx.resource.srv_range_elems.find(SrcOp.range_id);
++  if (elems_it != ctx.resource.srv_range_elems.end() && elems_it->second.count > 1) {
++    auto &E = elems_it->second;
++    if (auto imm = std::get_if<uint32_t>(&SrcOp.index)) {
++      uint32_t k = *imm >= E.lower_bound ? *imm - E.lower_bound : *imm;
++      if (k >= E.count) k = E.count - 1;
++      if (k != 0) {
++        auto h = E.resource_id[k](nullptr).build(ctx);
++        if (h.takeError()) return {};
++        auto m = E.metadata[k](nullptr).build(ctx);
++        if (m.takeError()) return {};
++        HandleV = h.get();
++        MdV = m.get();
++      }
++    } else {
++      llvm::Value *Idx = LoadOperandIndex(SrcOp.index);
++      llvm::Value *LB = ir.getInt32(E.lower_bound);
++      llvm::Value *K = ir.CreateSelect(ir.CreateICmpUGE(Idx, LB), ir.CreateSub(Idx, LB), Idx);
++      for (uint32_t k = 1; k < E.count; k++) {
++        auto h = E.resource_id[k](nullptr).build(ctx);
++        if (h.takeError()) return {};
++        auto m = E.metadata[k](nullptr).build(ctx);
++        if (m.takeError()) return {};
++        llvm::Value *Is = ir.CreateICmpEQ(K, ir.getInt32(k));
++        HandleV = ir.CreateSelect(Is, h.get(), HandleV);
++        MdV = ir.CreateSelect(Is, m.get(), MdV);
++      }
++    }
++  }
+ 
+   Texture texture;
+   texture.kind = res.resource_kind;
+@@ -426,7 +462,7 @@ Converter::LoadTexture(const SrcOperandResource &SrcOp) {
+   );
+ 
+   return llvm::Optional<TextureResourceHandle>(
+-      {texture, res.resource_kind_logical, res_handle.get(), md.get(), SrcOp.read_swizzle,
++      {texture, res.resource_kind_logical, HandleV, MdV, SrcOp.read_swizzle,
+        global_coherent && SupportsMemoryCoherency()}
+   );
+ }

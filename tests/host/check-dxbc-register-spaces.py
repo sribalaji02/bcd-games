@@ -60,12 +60,12 @@ ranges = cut(unix, "static int mad_air_ranges(sm50_shader_t shader,")
 check("switch read once with madeira_cfg_bool, off by default",
       'cached = madeira_cfg_bool("dxbc-register-spaces", 0) ? 1 : 0;' in switch and "if (cached < 0)" in switch)
 check("mad_air_ranges: singletons first, then the space unless the switch is on",
-      ranges.index("if (ranges[i].RangeSize != 1)") < ranges.index("if (ranges[i].RegisterSpace != 0 && !mad_dxbc_spaces())"))
+      ranges.index("if (ranges[i].RangeSize != 1 &&") < ranges.index("if (ranges[i].RegisterSpace != 0 && !mad_dxbc_spaces())"))
 
 plain = unix[unix.index("static int mad_airconv_convert(struct madeira_ir_convert_args *a,"):]
 plain = plain[:plain.index("\ndone:\n")]
 check("plain path: the same refusal, after the singleton check",
-      plain.index("if (ranges[i].RangeSize != 1)") < plain.index("if (ranges[i].RegisterSpace != 0 && !mad_dxbc_spaces())")
+      plain.index("if (ranges[i].RangeSize != 1 &&") < plain.index("if (ranges[i].RegisterSpace != 0 && !mad_dxbc_spaces())")
       and plain.count("dxbc-register-spaces = 1 maps the others") == 1)
 check("plain path: the key takes the tag before the lookup",
       plain.index("mad_sc_hash_spaces(&key);") < plain.index("sc_key = key;") < plain.index("int hit = mad_sc_load(key, a, out_ranges);"))

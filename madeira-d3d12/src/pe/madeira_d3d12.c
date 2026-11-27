@@ -1392,6 +1392,9 @@ DEFINE_GUID(IID_ID3D12GraphicsCommandList8, 0xee936ef9, 0x599d, 0x4d28, 0x93, 0x
  * uninitialised and crashed. Only array sizes grow (struct mad_exec by about 19 KB on a thread stack of 2 MB or more); a signature
  * of 32 or fewer parameters takes exactly the same path. Writes into the argument slot stay bounded by MAD_ARG_SLOT_BYTES. */
 #define MAD_ROOT_PARAM_MAX 64
+/* madeira-bcd (Death Stranding): static samplers a root signature may declare. Decima's root
+ * signatures declare 256 (s0..s255); D3D12 allows 2032. Sampler states are cached device-wide. */
+#define MAD_STATIC_SAMPLER_MAX 256
 #define MAD_ROOT_RANGE_MAX 32        /* ml1009: the OLD fixed cap; now only a log reference */
 #define MAD_ROOT_RANGE_SANE 8192     /* ml1009: refuse-a-corrupt-blob bound, not a capability limit */
 /* The parsed root signature, not the blob. The converter needs the layout at
@@ -1412,7 +1415,7 @@ struct mad_rootsig {
      * names), so a bigger fixed guess would only move the wall. */
     struct madeira_ir_root_range *ranges;
     UINT nparams, nranges;
-    struct madeira_ir_static_sampler samplers[32];
+    struct madeira_ir_static_sampler samplers[MAD_STATIC_SAMPLER_MAX];
     UINT nsamplers;
     /* ml923: the converter reserves one implicit descriptor-table slot at the
      * end of the top-level argument buffer for the static samplers; this is
@@ -3408,7 +3411,7 @@ static void mad_capture_rs_tables(struct mad_exec *e, obj_handle_t benc, unsigne
             }
         }
     }
-    for (i = 0; i < rs->nsamplers && i < 32; i++) {   /* madeira-bcd: root-signature static samplers */
+    for (i = 0; i < rs->nsamplers && i < MAD_STATIC_SAMPLER_MAX; i++) {   /* madeira-bcd: root-signature static samplers */
         const struct madeira_ir_static_sampler *ss = &rs->samplers[i];
         d3d12_log("[%s] static sampler s%u space%u: filter 0x%x address %u/%u/%u LOD %.2f..%.2f bias %.3f aniso %u compare %u border %u\n",
                   tag, ss->shader_register, ss->register_space, ss->filter, ss->address_u, ss->address_v, ss->address_w,
@@ -7198,7 +7201,7 @@ static int mad_air_resolve(struct mad_exec *e, const struct mad_rootsig *rs, con
      * path points at); copy it into the slot. Skipping the draw instead left
      * Ghost of Tsushima's intro videos and final image black. */
     if (rg->type == MADEIRA_IR_AIR_SAMPLER) {
-        for (i = 0; i < rs->nsamplers && i < 32; i++)
+        for (i = 0; i < rs->nsamplers && i < MAD_STATIC_SAMPLER_MAX; i++)
             if (rs->samplers[i].shader_register == rg->lower_bound &&
                 rs->samplers[i].register_space == rg->space &&
                 (rs->samplers[i].visibility >= 32 || ((1u << rs->samplers[i].visibility) & vis_mask))) {
@@ -8149,8 +8152,19 @@ static int mad_air_build_tables_ex_body(struct mad_exec *e, const struct mad_roo
         arg_words = (UINT64 *)cpu;
     }
 
-    for (k = 0; k < nair; k++) {
-        const struct madeira_ir_air_range *rg = &airv[k];
+    unsigned rel = 0;   /* madeira-bcd (texture ranges): element of the current SRV texture range */
+    for (k = 0; k < nair; ) {
+        /* An SM 5.1 range of N textures owns N (texture, metadata) slot pairs, element j at
+         * ptr_offset + 2j (DXMT's airconv lays them out so); fill each from the descriptor
+         * of register lower_bound + j. Every other range is one element, as before. */
+        struct madeira_ir_air_range rgk = airv[k];
+        const struct madeira_ir_air_range *rg = &rgk;
+        unsigned nel = (rgk.type == MADEIRA_IR_AIR_SRV && (rgk.flags & MADEIRA_IR_AIR_F_TEXTURE) &&
+                        rgk.size > 1 && rgk.size <= 64) ? rgk.size : 1;
+        rgk.lower_bound += rel;
+        rgk.ptr_offset += 2 * rel;
+        rgk.size = 1;
+        if (++rel >= nel) { rel = 0; k++; }
         struct mad_descriptor de;
         UINT64 direct = 0;
         const char *why = "?";
@@ -16412,8 +16426,8 @@ static HRESULT device_CreateRootSignature_impl(ID3D12Device *This, UINT node,
         return E_NOTIMPL;
     }
     UINT32 soff = rs_rd(p, n, 16, &bad);
-    if (nsampler > 32) {
-        d3d12_log("[madeira-d3d12] CreateRootSignature: %u static samplers exceeds the 32 this build handles\n", nsampler);
+    if (nsampler > MAD_STATIC_SAMPLER_MAX) {
+        d3d12_log("[madeira-d3d12] CreateRootSignature: %u static samplers exceeds the %u this build handles\n", nsampler, (unsigned)MAD_STATIC_SAMPLER_MAX);
         return E_NOTIMPL;
     }
     if (nparam > MAD_ROOT_PARAM_MAX) {
@@ -16793,8 +16807,8 @@ static HRESULT rsd_parse(const void *blob, SIZE_T blob_len, struct mad_rsd *o) {
         RSD_REFUSE("[d3d12-rsdeser] unknown root signature version %u\n", version);
         return E_INVALIDARG;
     }
-    if (nsampler > 32) {
-        RSD_REFUSE("[d3d12-rsdeser] %u static samplers exceeds the 32 this build handles\n", nsampler);
+    if (nsampler > MAD_STATIC_SAMPLER_MAX) {
+        RSD_REFUSE("[d3d12-rsdeser] %u static samplers exceeds the %u this build handles\n", nsampler, (unsigned)MAD_STATIC_SAMPLER_MAX);
         return E_NOTIMPL;
     }
     if (nparam > MAD_ROOT_PARAM_MAX) {
@@ -18770,7 +18784,7 @@ static int mad_rsig_covers(const struct mad_rootsig *rs, UINT32 rk, UINT32 sp, U
         }
     }
     if (rk == MADEIRA_IR_RANGE_SAMPLER)
-        for (i = 0; i < rs->nsamplers && i < 32; i++) {
+        for (i = 0; i < rs->nsamplers && i < MAD_STATIC_SAMPLER_MAX; i++) {
             const struct madeira_ir_static_sampler *s = &rs->samplers[i];
             if (mad_rsig_vis_ok(s->visibility, want) && s->register_space == sp && s->shader_register == lo && hi == lo)
                 return 1;

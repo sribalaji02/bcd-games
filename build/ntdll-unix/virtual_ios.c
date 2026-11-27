@@ -39836,7 +39836,9 @@ static unsigned int ios_hint_storm_parse( const char *s )
     char *end;
     if (!s || !*s) return 0;
     v = strtoul( s, &end, 10 );
-    return (*end || v < 256 || v > 65536) ? 0 : (unsigned int)v;
+    /* madeira-bcd (Death Stranding): from 1, so a game that gives up after a couple of refusals (Decima's
+     * reservations hinted at ~6.6 TB, two tries per size) is served at once with env.MADEIRA_HINT_STORM_N = 1. */
+    return (*end || v < 1 || v > 65536) ? 0 : (unsigned int)v;
 }
 
 /* refused: the request was one that can never succeed here (hinted above the map's end, a reservation, refused); 1: serve it */
@@ -40487,6 +40489,10 @@ static inline __attribute__((always_inline)) NTSTATUS ios_nt_impl_NtAllocateVirt
 #endif
 
     if (type & ~type_mask) return STATUS_INVALID_PARAMETER;
+    /* madeira-bcd (Death Stranding): an exact address that already meets the alignment asked for is
+     * served at that address. Decima's fallback asks for its reservation back at a 4 MB-aligned address
+     * WITH a 4 MB alignment; refusing that (c000000d) left it a null pointer. */
+    if (*ret && align && !limit_low && !limit_high && !((ULONG_PTR)*ret & (align - 1))) align = 0;
     if (*ret && (align || limit_low || limit_high)) return STATUS_INVALID_PARAMETER;
     if (!*size_ptr) return STATUS_INVALID_PARAMETER;
 

@@ -51,7 +51,7 @@ int main( void )
     int fails = 0; unsigned i; struct ios_hint_storm hs = { 0, 0 };
 #define T(c) do { if (!(c)) { printf( "FAIL line %d: %s\n", __LINE__, #c ); fails++; } } while (0)
     T( !ios_hint_storm_parse( NULL ) ); T( !ios_hint_storm_parse( "" ) ); T( !ios_hint_storm_parse( "0" ) );
-    T( !ios_hint_storm_parse( "255" ) ); T( !ios_hint_storm_parse( "65537" ) ); T( !ios_hint_storm_parse( "12x" ) );
+    T( ios_hint_storm_parse( "1" ) == 1 ); T( ios_hint_storm_parse( "255" ) == 255 ); T( !ios_hint_storm_parse( "65537" ) ); T( !ios_hint_storm_parse( "12x" ) );
     T( ios_hint_storm_parse( "256" ) == 256 ); T( ios_hint_storm_parse( "4096" ) == 4096 ); T( ios_hint_storm_parse( "65536" ) == 65536 );
     for (i = 1; i < 4096; i++) T( !ios_hint_storm_note( &hs, 1, 0, 0x2000000, 4096 ) );   /* N-1 refusals: not served */
     T( ios_hint_storm_note( &hs, 1, 0, 0x2000000, 4096 ) );                                /* the N-th is served */
@@ -59,7 +59,7 @@ int main( void )
     T( !ios_hint_storm_note( &hs, 0, 0, 0, 4096 ) && hs.n >= 4096 );                         /* another failure: not counted, no reset */
     T( !ios_hint_storm_note( &hs, 1, 0, 0x2010000, 4096 ) && hs.n == 1 );                    /* a new size starts again */
     T( !ios_hint_storm_note( &hs, 0, 1, 0x1000, 4096 ) && hs.n == 0 );                       /* the thread's own success resets */
-    puts( fails ? "FAILED" : "ok: off unless 256..65536; served from the N-th refusal on; a success resets" );
+    puts( fails ? "FAILED" : "ok: off unless 1..65536; served from the N-th refusal on; a success resets" );
     return fails != 0;
 }
 '''

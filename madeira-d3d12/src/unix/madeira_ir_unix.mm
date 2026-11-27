@@ -842,7 +842,11 @@ static int mad_air_ranges(sm50_shader_t shader, struct madeira_ir_air_range *out
         static const char *cls[4] = { "b", "s", "t", "u" };
         uint32_t ty = (uint32_t)ranges[i].Type;
         const char *c = ty < 4 ? cls[ty] : "?";
-        if (ranges[i].RangeSize != 1) {
+        /* madeira-bcd (texture ranges): DXMT's airconv now gives an SRV texture range of up to
+         * 64 one slot pair per element and indexes it; every other range is still refused. */
+        if (ranges[i].RangeSize != 1 &&
+            !(ranges[i].Type == SM50BindingType::SRV && (ranges[i].Flags & MTL_SM50_SHADER_ARGUMENT_TEXTURE) &&
+              ranges[i].RangeSize <= 64)) {
             snprintf(note, note_cap, "%s%u space %u is a range of %u (only singletons are mapped)",
                      c, ranges[i].LowerBound, ranges[i].RegisterSpace, ranges[i].RangeSize);
             return MADEIRA_IR_UNSUPPORTED_RANGE;
@@ -1244,7 +1248,9 @@ static int mad_airconv_convert(struct madeira_ir_convert_args *a,
         static const char *cls[4] = { "b", "s", "t", "u" };
         uint32_t ty = (uint32_t)ranges[i].Type;
         const char *c = ty < 4 ? cls[ty] : "?";
-        if (ranges[i].RangeSize != 1) {
+        if (ranges[i].RangeSize != 1 &&
+            !(ranges[i].Type == SM50BindingType::SRV && (ranges[i].Flags & MTL_SM50_SHADER_ARGUMENT_TEXTURE) &&
+              ranges[i].RangeSize <= 64)) {
             snprintf(a->ret_note, sizeof a->ret_note,
                      "%s%u space %u is a range of %u (only singletons are mapped)",
                      c, ranges[i].LowerBound, ranges[i].RegisterSpace, ranges[i].RangeSize);

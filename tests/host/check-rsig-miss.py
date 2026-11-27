@@ -67,11 +67,12 @@ else:
 typedef uint32_t UINT32; typedef unsigned int UINT; typedef uint64_t UINT64; typedef size_t SIZE_T;
 #include "madeira_ir_abi.h"
 #define MAD_ROOT_PARAM_MAX 32
+#define MAD_STATIC_SAMPLER_MAX 256
 struct mad_rootsig {
     struct madeira_ir_root_param params[MAD_ROOT_PARAM_MAX];
     struct madeira_ir_root_range *ranges;
     UINT nparams, nranges;
-    struct madeira_ir_static_sampler samplers[32];
+    struct madeira_ir_static_sampler samplers[MAD_STATIC_SAMPLER_MAX];
     UINT nsamplers;
 };
 ''' + rd + block + r'''
