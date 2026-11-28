@@ -5992,6 +5992,19 @@ jobs:
 
       # Round 624 (agent E2 S3): the step that builds the opt-in DLLs may fail without failing the build; a DLL a game list or an
       # auto-tune rule names in env.MADEIRA_OPTIN_DLLS (Glyphica's kernelbase-optin.dll, build 624) must not go missing silently.
+      # Death Stranding fork: an opt-in DLL whose build failed above (their steps may fail) is taken from
+      # BCD 0.1.721's own public release instead, so the games that use it keep working.
+      - name: Take opt-in DLLs that were not built from BCD 0.1.721's release
+        shell: bash
+        run: |
+          D=app/Madeira/arm64ec-windows
+          for f in dxcompiler-optin.dll opengl32-optin.dll; do
+            [ -f "$D/$f" ] && { echo "built: $f"; continue; }
+            [ -f "$RUNNER_TEMP/bcd-0.1.721.ipa" ] || curl -fsSL -o "$RUNNER_TEMP/bcd-0.1.721.ipa" https://github.com/thebcd69/bcd-games/releases/download/v0.1.721/BCD.ipa
+            unzip -p "$RUNNER_TEMP/bcd-0.1.721.ipa" "Payload/Madeira.app/arm64ec-windows/$f" > "$D/$f"
+            [ -s "$D/$f" ] && echo "::notice::$f taken from BCD 0.1.721's release" || { rm -f "$D/$f"; echo "::warning::$f is in neither"; }
+          done
+
       - name: Verify the opt-in DLLs the lists and rules name
         run: python3 tools/check-optin-dlls-shipped.py app/Madeira/arm64ec-windows
 
