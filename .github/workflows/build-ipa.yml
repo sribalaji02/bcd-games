@@ -37,8 +37,9 @@ jobs:
           submodules: recursive
 
       # Death Stranding fork: DXMT's airconv gives an SM 5.1 range of textures one table slot per
-      # element and indexes it (upstream reads element 0 for every index). The patch is applied to
-      # the pinned DXMT submodule before anything hashes or builds it.
+      # element and indexes it (upstream reads element 0 for every index), and declares a pixel-stage
+      # interpolant with the vertex stage's component type (Metal rejects a mismatch). The patch is
+      # applied to the pinned DXMT submodule before anything hashes or builds it.
       - name: Apply the texture-range patch to DXMT
         run: git -C dxmt apply --whitespace=nowarn "$GITHUB_WORKSPACE/patches/dxmt-texture-ranges.patch" && git -C dxmt diff --stat
 

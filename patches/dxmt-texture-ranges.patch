@@ -1,5 +1,5 @@
 diff --git a/src/airconv/dxbc_converter.cpp b/src/airconv/dxbc_converter.cpp
-index db4ebbb..2864167 100644
+index db4ebbb..b472c7a 100644
 --- a/src/airconv/dxbc_converter.cpp
 +++ b/src/airconv/dxbc_converter.cpp
 @@ -205,6 +205,21 @@ void setup_binding_table(
@@ -24,6 +24,24 @@ index db4ebbb..2864167 100644
      } else {
        resource_map.srv_buf_range_map[range_id] = {
          srv.strucure_stride,
+@@ -434,7 +449,7 @@ llvm::Error convert_dxbc_pixel_shader(
+    * the names must match Signature::fullSemanticString() exactly (lowercased
+    * semantic + index, e.g. "texcoord4"), and the only way to guarantee that is
+    * to build them with the same code that builds this shader's own. */
+-  std::unordered_set<std::string> provided_interpolants;
++  std::unordered_map<std::string, RegisterComponentType> provided_interpolants;
+   bool have_vertex_interface = false;
+   {
+     SM50_SHADER_PSO_VERTEX_INTERFACE_DATA *vs_iface = nullptr;
+@@ -447,7 +462,7 @@ llvm::Error convert_dxbc_pixel_shader(
+         const D3D11_SIGNATURE_PARAMETER *vs_params;
+         vs_out.RastSignature()->GetParameters(&vs_params);
+         for (unsigned i = 0; i < vs_out.RastSignature()->GetNumParameters(); i++)
+-          provided_interpolants.insert(Signature(vs_params[i]).fullSemanticString());
++          provided_interpolants[Signature(vs_params[i]).fullSemanticString()] = Signature(vs_params[i]).componentType();
+         have_vertex_interface = true;
+       }
+     }
 @@ -1177,6 +1192,27 @@ static int parse_shader(
      srv.arg_metadata_index = binding_table.DefineInteger64(
        "meta_t" + std::to_string(range_id), attr_index + 1
@@ -53,7 +71,7 @@ index db4ebbb..2864167 100644
      if (srv.resource_type == ResourceType::NonApplicable) {
        flags |= MTL_SM50_SHADER_ARGUMENT_ELEMENT_WIDTH |
 diff --git a/src/airconv/dxbc_converter.hpp b/src/airconv/dxbc_converter.hpp
-index 6f9476c..77110eb 100644
+index 6f9476c..496f482 100644
 --- a/src/airconv/dxbc_converter.hpp
 +++ b/src/airconv/dxbc_converter.hpp
 @@ -39,6 +39,10 @@ struct ShaderResourceViewInfo {
@@ -90,6 +108,52 @@ index 6f9476c..77110eb 100644
    std::unordered_map<uint32_t, buffer_descriptor> srv_buf_range_map{};
    std::unordered_map<uint32_t, texture_descriptor> uav_range_map{};
    std::unordered_map<uint32_t, buffer_descriptor> uav_buf_range_map{};
+@@ -344,7 +357,10 @@ struct SignatureContext {
+   uint32_t unorm_output_reg_mask;
+   /* ml1031: names the paired vertex stage actually writes. nullptr => do not
+    * filter (pre-ml1031 behaviour). */
+-  const std::unordered_set<std::string> *provided_interpolants;
++  /* madeira-bcd: and the component type it writes each one with, so the pixel stage can declare
++   * that type (Metal rejects a pipeline whose fragment input type differs from the vertex output). */
++  const std::unordered_map<std::string, RegisterComponentType> *provided_interpolants;
++  unsigned ps_inputs_retyped = 0;
+   /* ml1033: what the filter actually DID, so a misfire is visible. */
+   unsigned ps_inputs_seen;
+   unsigned ps_inputs_zeroed;
+diff --git a/src/airconv/dxbc_signature.cpp b/src/airconv/dxbc_signature.cpp
+index 792e94a..629ea77 100644
+--- a/src/airconv/dxbc_signature.cpp
++++ b/src/airconv/dxbc_signature.cpp
+@@ -420,9 +420,27 @@ void handle_signature_ps(
+         );
+         return;
+       }
+-      bool pull_mode = bool(ctx.pull_mode_reg_mask & (1 << reg)) && interpolation != air::Interpolation::flat;
++      /* madeira-bcd (Death Stranding): D3D lets the pixel stage read an interpolant with another
++       * component type than the vertex stage wrote it with (the bits are reinterpreted); Metal
++       * rejects such a pipeline ("mismatching vertex shader output type(s)"), and every draw using
++       * it vanishes. Declare the vertex stage's type -- flat when it is an integer, as Metal
++       * requires -- and let the register file reinterpret the bits as D3D does. */
++      auto decl_type = type;
++      auto decl_interpolation = interpolation;
++      if (ctx.provided_interpolants) {
++        auto vs_it = ctx.provided_interpolants->find(name);
++        if (vs_it != ctx.provided_interpolants->end() && vs_it->second != type &&
++            vs_it->second != RegisterComponentType::Unknown) {
++          decl_type = vs_it->second;
++          if (decl_type != RegisterComponentType::Float)
++            decl_interpolation = air::Interpolation::flat;
++          ctx.ps_inputs_retyped++;
++        }
++      }
++      bool pull_mode = bool(ctx.pull_mode_reg_mask & (1 << reg)) && decl_interpolation != air::Interpolation::flat &&
++                       decl_type == RegisterComponentType::Float;
+       auto assigned_index = ctx.func_signature.DefineInput(InputFragmentStageIn{
+-        .user = name, .type = to_msl_type(type), .interpolation = interpolation, .pull_mode = pull_mode
++        .user = name, .type = to_msl_type(decl_type), .interpolation = decl_interpolation, .pull_mode = pull_mode
+       });
+       if (pull_mode) {
+         assert(type == RegisterComponentType::Float && "otherwise the input register contains mixed data type");
 diff --git a/src/airconv/nt/dxbc_converter_base.cpp b/src/airconv/nt/dxbc_converter_base.cpp
 index 1b18ea8..3e2d21e 100644
 --- a/src/airconv/nt/dxbc_converter_base.cpp
