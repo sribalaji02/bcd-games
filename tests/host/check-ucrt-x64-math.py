@@ -87,7 +87,8 @@ RET, JMP32 = b'\xc3', b'\xe9'
 assert ucrtx64.FLOOR_BYTES == ROUNDSD_9 + RET
 assert ucrtx64.SQRT_BYTES == XORPD_11 + UCOMISD_10 + JB_5 + SQRTSD_00 + RET + JMP32
 assert len(SQRTSD_00 + RET) == 5, 'jb skips exactly sqrtsd and ret'
-assert set(ucrtx64.EXPORTS) == {'floor', '_o_floor', 'sqrt', '_o_sqrt'}
+assert set(ucrtx64.EXPORTS) == {'floor', '_o_floor', 'sqrt', '_o_sqrt', 'ceil', '_o_ceil', 'memset', '_o_memset'}
+assert ucrtx64.CEIL_BYTES == bytes.fromhex('660f3a0bc00a') + RET   # roundsd $10,%xmm0,%xmm0
 
 
 def coff_text(obj):
@@ -142,6 +143,8 @@ code += function(native, 'static int ios_insn_x18_role(uint32_t insn)')
 bodies = []
 for pad in (b'\0', b'\xcc', b'\x90'):
     floor_fn = ucrtx64.FLOOR_BYTES + pad * (16 - len(ucrtx64.FLOOR_BYTES))
+    floor_fn += ucrtx64.CEIL_BYTES + pad * (16 - len(ucrtx64.CEIL_BYTES))
+    floor_fn += ucrtx64.MEMSET_BYTES + pad * (32 - len(ucrtx64.MEMSET_BYTES))
     # the jmp's rel32 differs per build: test a few backward displacements
     for rel in (0xfffa5cd8, 0xfffa5cb8, 0xfff00000, 0xffffff00):
         sqrt_fn = ucrtx64.SQRT_BYTES + struct.pack('<I', rel)
@@ -195,18 +198,19 @@ def synth(bodies_x64):
         s = sec + 40 * k
         img[s:s + 8] = name.ljust(8, b'\0')
         struct.pack_into('<IIII', img, s + 8, size, va, size, va)
-    names = ['_o_floor', '_o_sqrt', 'floor', 'sqrt']
-    rvas = {'floor': 0x2000, '_o_floor': 0x2010, 'sqrt': 0x2020, '_o_sqrt': 0x2040}
+    names = ['_o_ceil', '_o_floor', '_o_memset', '_o_sqrt', 'ceil', 'floor', 'memset', 'sqrt']
+    rvas = {'floor': 0x2000, '_o_floor': 0x2010, 'sqrt': 0x2020, '_o_sqrt': 0x2040,
+            'ceil': 0x2060, '_o_ceil': 0x2070, 'memset': 0x2080, '_o_memset': 0x20a0}
     for n, rva in rvas.items():
         body = ucrtx64.EXPORTS[n] if bodies_x64 else bytes.fromhex('488bc448895820555de9') + b'\0' * 4
         img[rva:rva + len(body)] = body
     e = 0x3000
-    struct.pack_into('<IIIIIIIIII', img, e, 0, 0, 0, 0, 1, 4, 4, e + 0x40, e + 0x50, e + 0x60)
+    struct.pack_into('<IIIIIIIIII', img, e, 0, 0, 0, 0, 1, 8, 8, e + 0x40, e + 0x60, e + 0x80)
     for k, n in enumerate(names):
         struct.pack_into('<I', img, e + 0x40 + 4 * k, rvas[n])
-        struct.pack_into('<I', img, e + 0x50 + 4 * k, e + 0x80 + 16 * k)
-        struct.pack_into('<H', img, e + 0x60 + 2 * k, k)
-        img[e + 0x80 + 16 * k:e + 0x80 + 16 * k + len(n)] = n.encode()
+        struct.pack_into('<I', img, e + 0x60 + 4 * k, e + 0xa0 + 16 * k)
+        struct.pack_into('<H', img, e + 0x80 + 2 * k, k)
+        img[e + 0xa0 + 16 * k:e + 0xa0 + 16 * k + len(n)] = n.encode()
     struct.pack_into('<II', img, opt + 112, e, 0x100)               # export directory
     cfg = 0x3200
     struct.pack_into('<II', img, opt + 112 + 10 * 8, cfg, 0x140)    # load config

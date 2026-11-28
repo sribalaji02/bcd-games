@@ -77,6 +77,25 @@ X64MATH_C = r'''/*
                   "ret\n" \
                   "1:\tjmp \"#MSVCRT_sqrt\""
 
+/* madeira-bcd (Death Stranding): toward plus infinity, precision exception
+ * suppressed -- ceil's result for every input, as floor above */
+#define X64_CEIL "roundsd $10,%xmm0,%xmm0\n\tret"
+/* memset(dst=rcx, c=edx, n=r8) -> dst: rep stosb, which the emulator turns
+ * into one native fill; rdi is callee-saved in the Windows x64 ABI, so it is
+ * kept in r10 (volatile) around it, and DF is clear on entry by the ABI */
+#define X64_MEMSET "mov %rcx,%r9\n\t" \
+                   "mov %rdi,%r10\n\t" \
+                   "mov %rcx,%rdi\n\t" \
+                   "movzbl %dl,%eax\n\t" \
+                   "mov %r8,%rcx\n\t" \
+                   "rep stosb\n\t" \
+                   "mov %r10,%rdi\n\t" \
+                   "mov %r9,%rax\n\t" \
+                   "ret"
+__ASM_GLOBAL_FUNC( "EXP+#ceil", X64_CEIL )
+__ASM_GLOBAL_FUNC( "EXP+#_o_ceil", X64_CEIL )
+__ASM_GLOBAL_FUNC( "EXP+#memset", X64_MEMSET )
+__ASM_GLOBAL_FUNC( "EXP+#_o_memset", X64_MEMSET )
 __ASM_GLOBAL_FUNC( "EXP+#floor", X64_FLOOR )
 __ASM_GLOBAL_FUNC( "EXP+#_o_floor", X64_FLOOR )
 __ASM_GLOBAL_FUNC( "EXP+#sqrt", X64_SQRT )
@@ -88,7 +107,10 @@ __ASM_GLOBAL_FUNC( "EXP+#_o_sqrt", X64_SQRT )
 # The bodies' bytes, as x86_64 clang assembles them (checked by --verify).
 FLOOR_BYTES = bytes.fromhex("660f3a0bc009" "c3")
 SQRT_BYTES = bytes.fromhex("660f57c9" "660f2ec1" "7205" "f20f51c0" "c3" "e9")
-EXPORTS = {"floor": FLOOR_BYTES, "_o_floor": FLOOR_BYTES, "sqrt": SQRT_BYTES, "_o_sqrt": SQRT_BYTES}
+CEIL_BYTES = bytes.fromhex("660f3a0bc00a" "c3")
+MEMSET_BYTES = bytes.fromhex("4989c9" "4989fa" "4889cf" "0fb6c2" "4c89c1" "f3aa" "4c89d7" "4c89c8" "c3")
+EXPORTS = {"floor": FLOOR_BYTES, "_o_floor": FLOOR_BYTES, "sqrt": SQRT_BYTES, "_o_sqrt": SQRT_BYTES,
+           "ceil": CEIL_BYTES, "_o_ceil": CEIL_BYTES, "memset": MEMSET_BYTES, "_o_memset": MEMSET_BYTES}
 
 
 def patch(wine):
@@ -179,7 +201,7 @@ def verify(path):
             bad.append("%s: body %s, expected %s" % (name, got.hex(), body.hex()))
     if bad:
         sys.exit("verify %s:\n  %s" % (path, "\n  ".join(bad)))
-    print("verify %s: floor, _o_floor, sqrt and _o_sqrt are x64 bodies in X64 code ranges" % path)
+    print("verify %s: %s are x64 bodies in X64 code ranges" % (path, ", ".join(EXPORTS)))
 
 
 if __name__ == "__main__":
